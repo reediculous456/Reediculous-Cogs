@@ -6,7 +6,7 @@
   "name": "Web Verifier",
   "short": "Web-based verification system",
   "requirements": ["PyJWT", "aiohttp"],
-  "version": "1.0.0",
+  "version": "2.0.0",
   "end_user_data_statement": "This cog stores the verified member ID of each user",
   "min_bot_version": "3.5.0"
 }
