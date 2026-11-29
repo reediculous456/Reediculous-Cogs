@@ -12,6 +12,11 @@ from discord.utils import get
 log = logging.getLogger("red.reediculous-cogs.web_verifier")
 
 VERIFY_BUTTON_ID = "web_verifier:verify"
+DEFAULT_PANEL_MESSAGE = (
+    "Click Verify to begin the verification process, then open the link you receive. "
+    "Only you can see that link."
+)
+DEFAULT_PANEL_COLOR = 0x5865F2
 
 
 class VerificationAnswerModal(discord.ui.Modal):
@@ -20,10 +25,20 @@ class VerificationAnswerModal(discord.ui.Modal):
     def __init__(self, cog: "WebVerifier", question_text: str):
         super().__init__(title="Verification")
         self.cog = cog
-        placeholder = " ".join((question_text or "Type your answer").split())
+        question = (question_text or "Answer the verification question.").strip()
+        if len(question) > 4000:
+            question = question[:3999] + "…"
+
+        text_display = getattr(discord.ui, "TextDisplay", None)
+        if text_display is not None:
+            self.add_item(text_display(question))
+            input_label = "Answer"
+        else:
+            input_label = question[:45] or "Answer"
+
         self.answer = discord.ui.TextInput(
-            label="Answer",
-            placeholder=(placeholder[:100] or "Type your answer"),
+            label=input_label,
+            placeholder="Type your answer",
             required=True,
             max_length=500,
         )
@@ -81,6 +96,8 @@ class WebVerifier(commands.Cog):
             "use_dms": True,
             "panel_channel_id": None,
             "panel_message_id": None,
+            "panel_message": DEFAULT_PANEL_MESSAGE,
+            "panel_color": DEFAULT_PANEL_COLOR,
         }
         default_global = {
             "question": {},
@@ -375,25 +392,17 @@ class WebVerifier(commands.Cog):
             return None
 
     async def build_panel_embed(self, guild: discord.Guild) -> discord.Embed:
-        """Build the public verification panel embed from the live question."""
-        question, _ = await self.get_question_config(guild)
-        instructions = (
-            "Click **Verify**, submit your answer privately, then open the link you receive. "
-            "Only you can see that link.\n\n"
-        )
-        embed = discord.Embed(title="Verification", color=0x5865F2)
-        if question and question.get("question"):
-            question_text = str(question["question"])
-            remaining = 4096 - len(instructions) - 4
-            if len(question_text) > remaining:
-                question_text = question_text[: max(remaining - 1, 0)] + "…"
-            embed.description = f"{instructions}**{question_text}**"
-        else:
-            embed.description = "Verification is not configured yet. Please contact an admin."
-        return embed
+        """Build the public verification panel embed from this server's message and color."""
+        message = await self.config.guild(guild).panel_message()
+        color = await self.config.guild(guild).panel_color()
+        if not message:
+            message = DEFAULT_PANEL_MESSAGE
+        if color is None:
+            color = DEFAULT_PANEL_COLOR
+        return discord.Embed(title="Verification", description=str(message)[:4096], color=int(color))
 
     async def refresh_panel(self, guild: discord.Guild):
-        """Edit the posted panel so it shows the current question. Clear stored ids if it is gone."""
+        """Edit the posted panel. Clear stored ids if it is gone."""
         channel_id = await self.config.guild(guild).panel_channel_id()
         message_id = await self.config.guild(guild).panel_message_id()
         if not channel_id or not message_id:
@@ -982,6 +991,14 @@ class WebVerifier(commands.Cog):
         else:
             panel_value = "Not posted"
         embed.add_field(name="Panel", value=panel_value, inline=True)
+        panel_color = config.get("panel_color")
+        if panel_color is None:
+            panel_color = DEFAULT_PANEL_COLOR
+        embed.add_field(name="Panel Color", value=f"#{int(panel_color):06X}", inline=True)
+        panel_message = config.get("panel_message") or DEFAULT_PANEL_MESSAGE
+        if len(panel_message) > 1024:
+            panel_message = panel_message[:1021] + "…"
+        embed.add_field(name="Panel Message", value=panel_message, inline=False)
 
         verification_url = await self.config.verification_url()
         embed.add_field(name="Verification URL", value=verification_url or "Not set", inline=False)
@@ -1059,6 +1076,27 @@ class WebVerifier(commands.Cog):
         await self.config.guild(ctx.guild).panel_channel_id.set(channel.id)
         await self.config.guild(ctx.guild).panel_message_id.set(message.id)
         await ctx.send(f"Verification panel posted in {channel.mention}.")
+
+    @verifyset.command()
+    async def panelmessage(self, ctx: commands.Context, *, message: str):
+        """Set the verification panel text. Updates the posted panel."""
+        message = message.strip()
+        if not message:
+            await ctx.send("The panel message cannot be empty.")
+            return
+        if len(message) > 4096:
+            await ctx.send("The panel message must be 4096 characters or fewer.")
+            return
+        await self.config.guild(ctx.guild).panel_message.set(message)
+        await self.refresh_panel(ctx.guild)
+        await ctx.send("Panel message updated.")
+
+    @verifyset.command()
+    async def panelcolor(self, ctx: commands.Context, color: discord.Color):
+        """Set the verification panel color. Example: `#5865F2` or `blurple`."""
+        await self.config.guild(ctx.guild).panel_color.set(color.value)
+        await self.refresh_panel(ctx.guild)
+        await ctx.send(f"Panel color set to `#{color.value:06X}`.")
 
     @verifyset.command()
     async def showquestion(self, ctx: commands.Context):

@@ -45,6 +45,8 @@ The Web Verifier cog for Redbot provides a JWT-based verification system that in
 - `[p]verifyset`: Parent command for all verification settings
 - `[p]verifyset dms true/false`: Chooses direct messages (`true`) or the verification panel (`false`, the default)
 - `[p]verifyset panel [#channel]`: Posts the verification panel in the given channel, or the current channel. Replaces the previous panel
+- `[p]verifyset panelmessage <message>`: Sets the panel text and updates the posted panel
+- `[p]verifyset panelcolor <color>`: Sets the panel color (`#5865F2`, `0x5865F2`, or a name such as `blurple`) and updates the posted panel
 - `[p]verifyset verifiedrole @RoleName`: Sets the role to be granted upon verification
 - `[p]verifyset clearverifiedrole`: Clears the verified role setting for this guild
 - `[p]verifyset question "Question" answer1 answer2`: Sets a guild-specific verification question (overrides global question)
@@ -193,7 +195,7 @@ Post the panel in a channel that unverified members can see:
 [p]verifyset panel #verify
 ```
 
-The panel embed shows the current question and a Verify button. Changing the question text updates that message. Run the command again to move the panel; the previous panel message is deleted.
+The panel tells members to click Verify. The answer is entered in a private popup. Change the text with `[p]verifyset panelmessage` and the color with `[p]verifyset panelcolor`. Both update the posted panel. Run `[p]verifyset panel` again to move it; the previous panel message is deleted.
 
 ### Manual Verification
 
@@ -241,7 +243,7 @@ By default, verification uses the panel:
 
 1. **Admin posts the panel** with `[p]verifyset panel` in a channel unverified members can see
 2. **Member clicks Verify** on the panel embed
-3. **A private popup asks for the answer.** The question is the one shown on the panel. Closing the popup does nothing
+3. **A private popup shows the question** and a field for the answer. Closing the popup does nothing
 4. **A correct answer returns a private verification link**, visible only to that member. The link expires in 30 minutes
 5. **External service processes verification** and sends the enhanced JWT back to the bot
 6. **Bot validates the token, stores the member ID globally, and grants the role across all applicable servers**
