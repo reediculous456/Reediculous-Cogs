@@ -6,7 +6,9 @@ The Verifier cog for Redbot provides a way to handle user verification with a se
 
 ## Features
 
-- Automatically sends a series of questions to new members via DM upon joining the server.
+- Automatically sends a series of questions to new members via DM upon joining the server. This can be turned off so members use a verification panel instead.
+- The panel is an embed with a Verify button. Each question appears in a private popup, and a correct set of answers grants the role.
+- The panel text and color can be changed per server.
 - If the new member answers all questions correctly, they are assigned a specified role.
 - Includes a command for users to manually trigger the verification process.
 - Administrative commands for setting the role and managing the questions.
@@ -29,7 +31,7 @@ The Verifier cog for Redbot provides a way to handle user verification with a se
 
 ### User Command
 
-- `[p]verify`: Manually triggers the verification process if the user is not already verified.
+- `[p]verify`: Starts verification. With direct messages on, the bot sends the questions in a DM. With direct messages off, this points at the panel.
 
 ### Admin Commands
 
@@ -43,6 +45,10 @@ The Verifier cog for Redbot provides a way to handle user verification with a se
 - `[p]verifyset kickonfail true/false`: Enables or disables kicking users on verification failure.
 - `[p]verifyset numquestions <number>`: Sets the number of questions to ask during verification.
 - `[p]verifyset stickyquestion <index> true/false`: Sets whether a question is sticky or not by its index. Sticky questions are always asked first, regardless of number of questions set.
+- `[p]verifyset dms true/false`: Chooses direct messages (`true`, the default) or the verification panel (`false`).
+- `[p]verifyset panel [#channel]`: Posts the verification panel in the given channel, or the current channel. Replaces the previous panel.
+- `[p]verifyset panelmessage <message>`: Sets the panel text and updates the posted panel.
+- `[p]verifyset panelcolor <color>`: Sets the panel color (`#5865F2`, `0x5865F2`, or a name such as `blurple`) and updates the posted panel.
 
 ## Usage
 
@@ -122,7 +128,18 @@ Users can manually trigger the verification process using the following command:
 [p]verify
 ```
 
-This command will only work if the user is not already verified and verification is enabled.
+This command asks the questions in a direct message when direct messages are enabled. Otherwise it points the member at the verification panel.
+
+### Using the Panel Instead of Direct Messages
+
+Direct messages are the default. To use the panel instead:
+
+```text
+[p]verifyset dms false
+[p]verifyset panel #verify
+```
+
+The panel tells members to click Verify. Each question is shown in a private popup, and the next question opens after a correct answer. Change the text with `[p]verifyset panelmessage` and the color with `[p]verifyset panelcolor`. Both update the posted panel. Turn direct messages back on with `[p]verifyset dms true`.
 
 ### Setting Number of Questions to Ask
 
@@ -199,5 +216,5 @@ Enable or disable the verification process:
 
 ## Notes
 
-- Ensure the bot has the necessary permissions to send DMs and manage roles in your server.
+- Ensure the bot can manage roles. Direct messages need members to allow DMs from the server. The panel also needs Send Messages and Embed Links in a channel unverified members can see.
 - If no verification role or questions are set, the bot will notify the user to contact the server administrators for configuration.
