@@ -31,7 +31,7 @@ The Verifier cog for Redbot provides a way to handle user verification with a se
 
 ### User Command
 
-- `[p]verify`: Starts verification. With direct messages on, the bot sends the questions in a DM. With direct messages off, this points at the panel.
+- `[p]verify`: Starts verification. Direct messages are on by default, so the bot sends the questions in a DM. With direct messages off, this points at the panel.
 
 ### Admin Commands
 
