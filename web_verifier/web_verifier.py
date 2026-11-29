@@ -369,12 +369,10 @@ class WebVerifier(commands.Cog):
     async def member_needs_fresh_link(self, stored_member_id) -> bool:
         """True when a verified member id is still a temporary id above the seed."""
         temp_seed = await self.config.temp_member_seed()
+        if temp_seed is False or temp_seed is None or stored_member_id is None:
+            return False
         try:
-            return (
-                temp_seed is not None
-                and stored_member_id is not None
-                and int(stored_member_id) > int(temp_seed)
-            )
+            return int(stored_member_id) > int(temp_seed)
         except (TypeError, ValueError):
             return False
 
@@ -1472,15 +1470,22 @@ class WebVerifier(commands.Cog):
         await ctx.send(f"✅ Verification web server port has been set to {port}. Please restart the bot for the change to take effect.")
 
     @verifyconfig.command()
-    async def settempseed(self, ctx: commands.Context, seed: int = 100000000):
+    async def settempseed(self, ctx: commands.Context, seed: int | bool = 100000000):
         """Set the numeric `temp_member_seed` global threshold.
 
-        Members with a Discord ID greater than this value will skip the question
-        and receive the verification link directly when they run `verify`.
+        Verified members whose stored member ID is greater than this value skip the
+        question and receive a verification link. Pass `false` to disable that behavior.
         Default value is 100000000.
         """
+        if seed is True:
+            await ctx.send("❌ Use a non-negative integer, or `false` to disable this behavior.")
+            return
+        if seed is False:
+            await self.config.temp_member_seed.set(False)
+            await ctx.send("✅ Temporary member ID behavior disabled.")
+            return
         if seed < 0:
-            await ctx.send("❌ Seed must be a non-negative integer.")
+            await ctx.send("❌ Seed must be a non-negative integer, or `false` to disable.")
             return
 
         await self.config.temp_member_seed.set(seed)

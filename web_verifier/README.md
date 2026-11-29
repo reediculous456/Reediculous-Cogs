@@ -74,7 +74,7 @@ The Web Verifier cog for Redbot provides a JWT-based verification system that in
 - `[p]verifyconfig checkuser @User`: Checks global verification status of a specific user (owner version with more details)
 - `[p]verifyconfig incorrectanswers [limit]`: View logged incorrect answers grouped by normalized form with statistics (default limit: 20)
 - `[p]verifyconfig clearincorrectanswers`: Clear all logged incorrect answers (requires confirmation)
-- `[p]verifyconfig settempseed <seed>`: Set the global numeric `temp_member_seed` threshold (default: `100000000`). Verified members with a member ID greater than this value skip the question. With direct messages on, `[p]verify` sends the link in a DM. On the panel, the Verify button shows that link only to them.
+- `[p]verifyconfig settempseed <seed>`: Set the global numeric `temp_member_seed` threshold (default: `100000000`). Verified members with a member ID greater than this value skip the question. With direct messages on, `[p]verify` sends the link in a DM. On the panel, the Verify button shows that link only to them. `[p]verifyconfig settempseed false` disables this behavior.
 
 ## Usage
 
@@ -209,7 +209,7 @@ Members who need a reminder of where to verify can run:
 
 With direct messages on, the bot sends the question in a DM. With direct messages off, unverified members are pointed at the panel. Members who are already verified have their role restored.
 
-Note: There is a global `temp_member_seed` (default `100000000`). If a stored member ID is numerically greater than this seed, the member skips the question and receives a verification link. With direct messages on, `[p]verify` sends that link in a DM. On the panel, the Verify button shows it only to that member. Use `[p]verifyconfig settempseed <seed>` to change this threshold. The comparison uses the stored member ID, not the Discord user ID.
+Note: There is a global `temp_member_seed` (default `100000000`). If a stored member ID is numerically greater than this seed, the member skips the question and receives a verification link. With direct messages on, `[p]verify` sends that link in a DM. On the panel, the Verify button shows it only to that member. Use `[p]verifyconfig settempseed <seed>` to change this threshold, or `[p]verifyconfig settempseed false` to disable it. The comparison uses the stored member ID, not the Discord user ID.
 
 ### User Self-Removal (Unverify)
 
