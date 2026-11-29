@@ -11,6 +11,70 @@ from discord.utils import get
 
 log = logging.getLogger("red.reediculous-cogs.web_verifier")
 
+VERIFY_BUTTON_ID = "web_verifier:verify"
+DEFAULT_PANEL_MESSAGE = (
+    "Click Verify to begin the verification process, then open the link you receive. "
+    "Only you can see that link."
+)
+DEFAULT_PANEL_COLOR = 0x5865F2
+
+
+class VerificationAnswerModal(discord.ui.Modal):
+    """Private popup that collects a verification answer."""
+
+    def __init__(self, cog: "WebVerifier", question_text: str):
+        super().__init__(title="Verification")
+        self.cog = cog
+        question = (question_text or "Answer the verification question.").strip()
+        if len(question) > 4000:
+            question = question[:3999] + "…"
+
+        text_display = getattr(discord.ui, "TextDisplay", None)
+        if text_display is not None:
+            self.add_item(text_display(question))
+            input_label = "Answer"
+        else:
+            input_label = question[:45] or "Answer"
+
+        self.answer = discord.ui.TextInput(
+            label=input_label,
+            placeholder="Type your answer",
+            required=True,
+            max_length=500,
+        )
+        self.add_item(self.answer)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await self.cog.handle_verify_answer(interaction, str(self.answer.value))
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception):
+        log.error(f"Verification modal error: {error}", exc_info=True)
+        message = "There was an error checking your answer. Please contact an admin."
+        try:
+            if interaction.response.is_done():
+                await interaction.followup.send(message, ephemeral=True)
+            else:
+                await interaction.response.send_message(message, ephemeral=True)
+        except discord.HTTPException:
+            pass
+
+
+class VerificationPanelView(discord.ui.View):
+    """Persistent Verify button attached to a guild's verification panel."""
+
+    def __init__(self, cog: "WebVerifier"):
+        super().__init__(timeout=None)
+        self.cog = cog
+
+    @discord.ui.button(
+        label="Verify",
+        style=discord.ButtonStyle.primary,
+        custom_id=VERIFY_BUTTON_ID,
+    )
+    async def verify_button(self, interaction: discord.Interaction, _button: discord.ui.Button):
+        await self.cog.handle_verify_button(interaction)
+
+
 class WebVerifier(commands.Cog):
     """A cog that handles user verification with JWT tokens and web requests."""
 
@@ -22,12 +86,18 @@ class WebVerifier(commands.Cog):
             'On desktop: click the server name, then "Privacy Settings", and turn on "Direct Messages"\n'
             'On Mobile: click the server name, then scroll down and turn on "Allow Direct Messages"'
         )
+        self.panel_view = VerificationPanelView(self)
         default_guild = {
             "question": {},
             "role_id": None,
             "kick_on_fail": False,
             "verification_enabled": False,
             "verify_on_join": True,
+            "use_dms": True,
+            "panel_channel_id": None,
+            "panel_message_id": None,
+            "panel_message": DEFAULT_PANEL_MESSAGE,
+            "panel_color": DEFAULT_PANEL_COLOR,
         }
         default_global = {
             "question": {},
@@ -44,7 +114,8 @@ class WebVerifier(commands.Cog):
         self.web_runner = None
 
     async def cog_load(self):
-        """Start the web server when the cog loads."""
+        """Start the web server and listen for verification panel buttons."""
+        self.bot.add_view(self.panel_view)
         await self.start_web_server()
 
     async def cog_unload(self):
@@ -269,14 +340,252 @@ class WebVerifier(commands.Cog):
         # No question set anywhere
         return None, None
 
+    async def _interaction_member(self, interaction: discord.Interaction):
+        """Return the clicking member when the interaction is in a guild."""
+        if interaction.guild is None:
+            return None
+        member = interaction.user
+        if isinstance(member, discord.Member):
+            return member
+        member = interaction.guild.get_member(interaction.user.id)
+        if member is not None:
+            return member
+        try:
+            return await interaction.guild.fetch_member(interaction.user.id)
+        except (discord.NotFound, discord.HTTPException):
+            return None
+
+    async def _ephemeral(self, interaction: discord.Interaction, content: str = None, **kwargs):
+        """Send an ephemeral reply, or a followup if this interaction already responded."""
+        payload = dict(kwargs)
+        payload["ephemeral"] = True
+        if content is not None:
+            payload["content"] = content
+        if interaction.response.is_done():
+            await interaction.followup.send(**payload)
+        else:
+            await interaction.response.send_message(**payload)
+
+    async def member_needs_fresh_link(self, stored_member_id) -> bool:
+        """True when a verified member id is still a temporary id above the seed."""
+        temp_seed = await self.config.temp_member_seed()
+        if temp_seed is False or temp_seed is None or stored_member_id is None:
+            return False
+        try:
+            return int(stored_member_id) > int(temp_seed)
+        except (TypeError, ValueError):
+            return False
+
+    async def panel_channel(self, guild: discord.Guild):
+        """Return the channel that holds this guild's verification panel, if it still exists."""
+        channel_id = await self.config.guild(guild).panel_channel_id()
+        if not channel_id:
+            return None
+        channel = guild.get_channel(channel_id)
+        if channel is not None:
+            return channel
+        try:
+            return await guild.fetch_channel(channel_id)
+        except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+            return None
+
+    async def build_panel_embed(self, guild: discord.Guild) -> discord.Embed:
+        """Build the public verification panel embed from this server's message and color."""
+        message = await self.config.guild(guild).panel_message()
+        color = await self.config.guild(guild).panel_color()
+        if not message:
+            message = DEFAULT_PANEL_MESSAGE
+        if color is None:
+            color = DEFAULT_PANEL_COLOR
+        return discord.Embed(title="Verification", description=str(message)[:4096], color=int(color))
+
+    async def refresh_panel(self, guild: discord.Guild):
+        """Edit the posted panel. Clear stored ids if it is gone."""
+        channel_id = await self.config.guild(guild).panel_channel_id()
+        message_id = await self.config.guild(guild).panel_message_id()
+        if not channel_id or not message_id:
+            return
+
+        channel = guild.get_channel(channel_id)
+        if channel is None:
+            try:
+                channel = await guild.fetch_channel(channel_id)
+            except discord.NotFound:
+                await self.config.guild(guild).panel_channel_id.set(None)
+                await self.config.guild(guild).panel_message_id.set(None)
+                return
+            except (discord.Forbidden, discord.HTTPException) as e:
+                log.warning(f"Could not refresh verification panel in {guild.name}: {e}")
+                return
+
+        try:
+            message = await channel.fetch_message(message_id)
+        except discord.NotFound:
+            await self.config.guild(guild).panel_channel_id.set(None)
+            await self.config.guild(guild).panel_message_id.set(None)
+            return
+        except (discord.Forbidden, discord.HTTPException) as e:
+            log.warning(f"Could not refresh verification panel in {guild.name}: {e}")
+            return
+
+        try:
+            await message.edit(embed=await self.build_panel_embed(guild), view=VerificationPanelView(self))
+        except (discord.Forbidden, discord.HTTPException) as e:
+            log.warning(f"Could not refresh verification panel in {guild.name}: {e}")
+
+    async def refresh_panels_using_global_question(self):
+        """Refresh panels in guilds that display the global question."""
+        for guild in self.bot.guilds:
+            guild_question = await self.config.guild(guild).question()
+            if guild_question and guild_question.get("question"):
+                continue
+            await self.refresh_panel(guild)
+
+    async def send_verification_link(
+        self, interaction: discord.Interaction, member: discord.Member, guild: discord.Guild
+    ):
+        """Send the JWT verification link so only the clicking user can see it."""
+        try:
+            verification_url = await self.config.verification_url()
+            if not verification_url:
+                raise ValueError("Verification URL is not configured.")
+            jwt_token = await self.generate_verification_jwt(member, guild)
+            verification_link = f"{verification_url}?jwt={jwt_token}"
+        except Exception as e:
+            log.error(f"Error generating verification URL: {e}")
+            await self._ephemeral(
+                interaction,
+                "The verification system is not properly configured. Please contact an admin.",
+            )
+            return
+
+        intro = (
+            "Open this link to finish verification. It expires in 30 minutes. "
+            "After you finish, it may take a few minutes for your access to update.\n\n"
+        )
+        if len(intro) + len(verification_link) <= 4096:
+            description = intro + verification_link
+        else:
+            description = verification_link[:4096]
+        embed = discord.Embed(title="Finish verification", description=description, color=0x5865F2)
+        await self._ephemeral(interaction, embed=embed)
+
+    async def handle_verify_button(self, interaction: discord.Interaction):
+        """Open the answer popup, or send a link when this member should skip the question."""
+        if interaction.guild is None:
+            await self._ephemeral(interaction, "Verification can only be used in a server.")
+            return
+
+        member = await self._interaction_member(interaction)
+        if member is None:
+            await self._ephemeral(interaction, "Could not find you in this server. Please contact an admin.")
+            return
+
+        guild = interaction.guild
+        verification_enabled = await self.config.guild(guild).verification_enabled()
+        if not verification_enabled:
+            await self._ephemeral(interaction, "Verification is currently disabled. Please contact an admin.")
+            return
+
+        if await self.uses_dms(guild):
+            prefix = await self.get_prefix(member)
+            await self._ephemeral(
+                interaction,
+                f"This server verifies in direct messages. Run `{prefix}verify` in the server.",
+            )
+            return
+
+        verified_members = await self.config.verified_members()
+        if str(member.id) in verified_members:
+            stored_member_id = verified_members[str(member.id)]
+            await interaction.response.defer(ephemeral=True)
+            try:
+                await self.complete_verification(guild, member, stored_member_id)
+            except discord.HTTPException as e:
+                log.warning(f"Could not complete verification for {member.id} in {guild.name}: {e}")
+
+            if await self.member_needs_fresh_link(stored_member_id):
+                await self.send_verification_link(interaction, member, guild)
+            else:
+                await interaction.followup.send("You are already verified.", ephemeral=True)
+            return
+
+        question, _ = await self.get_question_config(guild)
+        if not question or not question.get("question"):
+            await self._ephemeral(interaction, "Verification is not configured. Please contact an admin.")
+            return
+
+        await interaction.response.send_modal(
+            VerificationAnswerModal(self, question.get("question") or "Answer")
+        )
+
+    async def handle_verify_answer(self, interaction: discord.Interaction, answer: str):
+        """Check a submitted answer and send a private verification link when it matches."""
+        if interaction.guild is None:
+            await self._ephemeral(interaction, "Verification can only be used in a server.")
+            return
+
+        member = await self._interaction_member(interaction)
+        if member is None:
+            await self._ephemeral(interaction, "Could not find you in this server. Please contact an admin.")
+            return
+
+        guild = interaction.guild
+        verification_enabled = await self.config.guild(guild).verification_enabled()
+        if not verification_enabled:
+            await self._ephemeral(interaction, "Verification is currently disabled. Please contact an admin.")
+            return
+
+        question, _ = await self.get_question_config(guild)
+        if not question or not question.get("question"):
+            await self._ephemeral(interaction, "Verification is not configured. Please contact an admin.")
+            return
+
+        normalized_response = self.normalize_answer(answer)
+        answers = question.get("answers") or []
+        if not any(normalized_response == self.normalize_answer(valid) for valid in answers):
+            await self.log_incorrect_answer(member.id, guild.id, answer, normalized_response)
+            kick_on_fail = await self.config.guild(guild).kick_on_fail()
+            if kick_on_fail and guild.me and guild.me.guild_permissions.kick_members:
+                await self._ephemeral(interaction, "Incorrect answer. You have been removed from the server.")
+                try:
+                    await guild.kick(member, reason="Incorrect verification answer")
+                except discord.HTTPException as e:
+                    log.warning(f"Could not kick {member} from {guild.name} after a failed verification answer: {e}")
+            else:
+                await self._ephemeral(
+                    interaction,
+                    "Incorrect answer. Please contact an admin if you believe this is a mistake.",
+                )
+            return
+
+        await self.send_verification_link(interaction, member, guild)
+
+    async def uses_dms(self, guild: discord.Guild) -> bool:
+        """True when this server sends the verification question and link in direct messages."""
+        return bool(await self.config.guild(guild).use_dms())
+
+    async def get_prefix(self, member: discord.Member):
+        prefixes = await self.bot.get_prefix(member)
+        if isinstance(prefixes, list):
+            return prefixes[0]
+        return prefixes
+
+    async def _notify_dm_blocked(self, channel, member: discord.Member):
+        if channel is None:
+            return
+        try:
+            await channel.send(f"{member.mention}, {self.forbidden_help_message}")
+        except (discord.Forbidden, discord.HTTPException):
+            pass
+
     async def ask_question_and_generate_url(
         self, member: discord.Member, guild: discord.Guild, channel: discord.TextChannel, skip_question=False
     ):
-        """Ask the static question and generate verification URL."""
+        """Ask the verification question in a direct message and send the verification link there."""
         prefix = await self.get_prefix(member)
-        config = await self.config.guild(guild).all()
+        kick_on_fail = await self.config.guild(guild).kick_on_fail()
         question, _ = await self.get_question_config(guild)
-        kick_on_fail = config["kick_on_fail"]
         verification_url = await self.config.verification_url()
 
         if not question:
@@ -285,7 +594,7 @@ class WebVerifier(commands.Cog):
                     "The admins of this server have enabled verification questions but have not set any questions. Please contact them to have this corrected."
                 )
             except discord.Forbidden:
-                await channel.send(f"{member.mention}, {self.forbidden_help_message}")
+                await self._notify_dm_blocked(channel, member)
             return
 
         def check(m):
@@ -308,73 +617,61 @@ class WebVerifier(commands.Cog):
                     # Log the incorrect answer
                     await self.log_incorrect_answer(member.id, guild.id, msg.content, normalized_response)
 
-                    if kick_on_fail and guild.me.guild_permissions.kick_members:
-                        await member.send(
-                            "Incorrect answer. You have been removed from the server."
-                        )
-                        await guild.kick(member)
+                    if kick_on_fail and guild.me and guild.me.guild_permissions.kick_members:
+                        await member.send("Incorrect answer. You have been removed from the server.")
+                        try:
+                            await guild.kick(member)
+                        except discord.HTTPException as kick_error:
+                            log.warning(
+                                f"Could not kick {member} from {guild.name} after a failed verification answer: {kick_error}"
+                            )
                     else:
                         await member.send(
                             "Incorrect answer. Please contact an admin if you believe this is a mistake."
                         )
                     return
 
-            # Only generate JWT token if answer is correct
+            if not verification_url:
+                raise ValueError("Verification URL is not configured.")
             jwt_token = await self.generate_verification_jwt(member, guild)
-
-            # Create verification URL
             verification_link = f"{verification_url}?jwt={jwt_token}"
-
-            # Send the verification URL to the user
-            message = f"""Visit this link to complete verification:
-{verification_link}
-
-This link will expire in 30 minutes."""
-
-            await member.send(message)
-
+            await member.send(
+                f"Visit this link to complete verification:\n{verification_link}\n\nThis link will expire in 30 minutes."
+            )
         except ValueError as e:
-            # JWT secret not configured
             log.error(f"JWT secret not configured: {e}")
             try:
+                await member.send("The verification system is not properly configured. Please contact an admin.")
+            except discord.Forbidden:
+                await self._notify_dm_blocked(channel, member)
+        except discord.Forbidden:
+            await self._notify_dm_blocked(channel, member)
+        except asyncio.TimeoutError:
+            try:
                 await member.send(
-                    "The verification system is not properly configured. Please contact an admin."
+                    f"You took too long to respond. To restart this process run the command {prefix}verify in the server."
                 )
             except discord.Forbidden:
-                await channel.send(
-                    f"{member.mention}, the verification system is not properly configured. Please contact an admin."
-                )
-        except discord.Forbidden:
-            await channel.send(f"{member.mention}, {self.forbidden_help_message}")
+                await self._notify_dm_blocked(channel, member)
         except Exception as e:
             log.error(f"Error generating verification URL: {e}")
             try:
-                await member.send(
-                    "There was an error generating your verification link. Please contact an admin."
-                )
+                await member.send("There was an error generating your verification link. Please contact an admin.")
             except discord.Forbidden:
-                await channel.send(
-                    f"{member.mention}, there was an error generating your verification link. Please contact an admin."
-                )
-        except asyncio.TimeoutError:
-            await member.send(
-                f"You took too long to respond. To restart this process run the command {prefix}verify in the server."
-            )
+                await self._notify_dm_blocked(channel, member)
 
     @commands.Cog.listener()
     async def on_member_join(self, member: discord.Member):
-        """Trigger verification process when a member joins if enabled."""
+        """Restore an existing verification, or start direct messages when that delivery is enabled."""
         verification_enabled = await self.config.guild(member.guild).verification_enabled()
-        verify_on_join = await self.config.guild(member.guild).verify_on_join()
-        if verification_enabled:
-            verified_members = await self.config.verified_members()
-            if str(member.id) in verified_members:
-                self.bot.dispatch('member_verified', member.guild, member, verified_members[str(member.id)])
-                return
-            if verify_on_join:
-                await self.ask_question_and_generate_url(
-                    member, member.guild, member.guild.system_channel
-                )
+        if not verification_enabled:
+            return
+        verified_members = await self.config.verified_members()
+        if str(member.id) in verified_members:
+            self.bot.dispatch('member_verified', member.guild, member, verified_members[str(member.id)])
+            return
+        if await self.uses_dms(member.guild) and await self.config.guild(member.guild).verify_on_join():
+            await self.ask_question_and_generate_url(member, member.guild, member.guild.system_channel)
 
     @commands.Cog.listener()
     async def on_member_update(self, before: discord.Member, after: discord.Member):
@@ -414,7 +711,7 @@ This link will expire in 30 minutes."""
     @commands.guild_only()
     @commands.command()
     async def verify(self, ctx: commands.Context):
-        """Manually trigger the verification process."""
+        """Start verification in direct messages, or point members at the panel."""
         verification_enabled = await self.config.guild(ctx.guild).verification_enabled()
         if not verification_enabled:
             await ctx.send("Verification is currently disabled.")
@@ -422,6 +719,7 @@ This link will expire in 30 minutes."""
 
         member = ctx.author
         verified_members = await self.config.verified_members()
+        use_dms = await self.uses_dms(ctx.guild)
 
         # Delete the user's verify command message
         try:
@@ -429,25 +727,48 @@ This link will expire in 30 minutes."""
         except (discord.Forbidden, discord.NotFound, discord.HTTPException):
             pass  # Ignore if we can't delete the message
 
-        # Check if user is already globally verified
         if str(member.id) in verified_members:
             stored_member_id = verified_members[str(member.id)]
-
-            # If stored_member_id is numeric and above the temp_member_seed, skip the question
-            temp_seed = await self.config.temp_member_seed()
-
             try:
-                if temp_seed is not None and stored_member_id is not None and int(stored_member_id) > int(temp_seed):
+                await self.complete_verification(ctx.guild, member, stored_member_id)
+            except discord.HTTPException as e:
+                log.warning(f"Could not complete verification for {member.id} in {ctx.guild.name}: {e}")
+            if await self.member_needs_fresh_link(stored_member_id):
+                if use_dms:
                     await self.ask_question_and_generate_url(member, ctx.guild, ctx.channel, skip_question=True)
-            except Exception:
-                # If parsing fails, fall back to the default behavior
-                pass
+                    await ctx.send(f"{member.mention}, you are already verified.", delete_after=30)
+                    return
+                panel_channel = await self.panel_channel(ctx.guild)
+                if panel_channel is not None:
+                    notice = (
+                        f"{member.mention}, you are already verified. "
+                        f"To get a new verification link, use the panel in {panel_channel.mention}."
+                    )
+                else:
+                    notice = (
+                        f"{member.mention}, you are already verified. "
+                        "To get a new verification link, use the verification panel."
+                    )
+            else:
+                notice = f"{member.mention}, you are already verified."
+            await ctx.send(notice, delete_after=30)
+            return
 
-            # Default behavior for already verified users
-            await self.complete_verification(ctx.guild, member, stored_member_id)
-            await ctx.send(f"{member.mention}, you are already verified.", delete_after=30)
-        else:
+        if use_dms:
             await self.ask_question_and_generate_url(member, ctx.guild, ctx.channel)
+            return
+
+        panel_channel = await self.panel_channel(ctx.guild)
+        if panel_channel is not None:
+            await ctx.send(
+                f"{member.mention}, use the verification panel in {panel_channel.mention}.",
+                delete_after=30,
+            )
+        else:
+            await ctx.send(
+                f"{member.mention}, an admin needs to post the verification panel with `verifyset panel`.",
+                delete_after=30,
+            )
 
     @commands.command()
     async def unverify(self, ctx: commands.Context):
@@ -567,6 +888,7 @@ This link will expire in 30 minutes."""
         """Set the verification question for this guild (overrides global question)."""
         question_data = {"question": question_text, "answers": list(answers)}
         await self.config.guild(ctx.guild).question.set(question_data)
+        await self.refresh_panel(ctx.guild)
         await ctx.send("Guild question added. This will override any global question for this server.")
 
     @verifyset.command()
@@ -633,6 +955,7 @@ This link will expire in 30 minutes."""
 
         # Clear the guild question
         await self.config.guild(ctx.guild).question.set({})
+        await self.refresh_panel(ctx.guild)
         await ctx.send("✅ Guild question cleared. This server will now use the global question as fallback.")
 
     @verifyset.command()
@@ -655,7 +978,25 @@ This link will expire in 30 minutes."""
         embed.add_field(name="Enabled", value=config["verification_enabled"], inline=True)
         embed.add_field(name="Verified Role", value=role_name, inline=True)
         embed.add_field(name="Kick on Fail", value=config["kick_on_fail"], inline=True)
+        embed.add_field(name="Direct Messages", value=config.get("use_dms", False), inline=True)
         embed.add_field(name="Verify on Join", value=config["verify_on_join"], inline=True)
+        panel_channel_id = config.get("panel_channel_id")
+        panel_channel = ctx.guild.get_channel(panel_channel_id) if panel_channel_id else None
+        if panel_channel is not None:
+            panel_value = panel_channel.mention
+        elif panel_channel_id:
+            panel_value = f"Channel ID {panel_channel_id}"
+        else:
+            panel_value = "Not posted"
+        embed.add_field(name="Panel", value=panel_value, inline=True)
+        panel_color = config.get("panel_color")
+        if panel_color is None:
+            panel_color = DEFAULT_PANEL_COLOR
+        embed.add_field(name="Panel Color", value=f"#{int(panel_color):06X}", inline=True)
+        panel_message = config.get("panel_message") or DEFAULT_PANEL_MESSAGE
+        if len(panel_message) > 1024:
+            panel_message = panel_message[:1021] + "…"
+        embed.add_field(name="Panel Message", value=panel_message, inline=False)
 
         verification_url = await self.config.verification_url()
         embed.add_field(name="Verification URL", value=verification_url or "Not set", inline=False)
@@ -680,11 +1021,80 @@ This link will expire in 30 minutes."""
             warnings.append("⚠️ Verified role not set")
         if not verification_url:
             warnings.append("⚠️ Verification URL not set")
+        if not config.get("use_dms") and not panel_channel_id:
+            warnings.append("⚠️ Verification panel has not been posted")
 
         if warnings:
             embed.add_field(name="Configuration Warnings", value="\n".join(warnings), inline=False)
 
         await ctx.send(embed=embed)
+
+    @verifyset.command()
+    async def panel(self, ctx: commands.Context, channel: discord.TextChannel = None):
+        """Post the verification panel. Members answer from the button on that message."""
+        channel = channel or ctx.channel
+        if not isinstance(channel, discord.TextChannel):
+            await ctx.send("The verification panel can only be posted in a text channel.")
+            return
+
+        permissions = channel.permissions_for(ctx.guild.me)
+        if not permissions.send_messages or not permissions.embed_links:
+            await ctx.send(f"I need Send Messages and Embed Links in {channel.mention} to post the panel.")
+            return
+
+        old_channel_id = await self.config.guild(ctx.guild).panel_channel_id()
+        old_message_id = await self.config.guild(ctx.guild).panel_message_id()
+
+        try:
+            message = await channel.send(
+                embed=await self.build_panel_embed(ctx.guild),
+                view=VerificationPanelView(self),
+            )
+        except discord.Forbidden:
+            await ctx.send(f"I need Send Messages and Embed Links in {channel.mention} to post the panel.")
+            return
+        except discord.HTTPException as e:
+            await ctx.send(f"Could not post the verification panel: {e}")
+            return
+
+        if old_channel_id and old_message_id and old_message_id != message.id:
+            old_channel = ctx.guild.get_channel(old_channel_id)
+            if old_channel is None:
+                try:
+                    old_channel = await ctx.guild.fetch_channel(old_channel_id)
+                except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                    old_channel = None
+            if old_channel is not None:
+                try:
+                    old_message = await old_channel.fetch_message(old_message_id)
+                    await old_message.delete()
+                except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                    pass
+
+        await self.config.guild(ctx.guild).panel_channel_id.set(channel.id)
+        await self.config.guild(ctx.guild).panel_message_id.set(message.id)
+        await ctx.send(f"Verification panel posted in {channel.mention}.")
+
+    @verifyset.command()
+    async def panelmessage(self, ctx: commands.Context, *, message: str):
+        """Set the verification panel text. Updates the posted panel."""
+        message = message.strip()
+        if not message:
+            await ctx.send("The panel message cannot be empty.")
+            return
+        if len(message) > 4096:
+            await ctx.send("The panel message must be 4096 characters or fewer.")
+            return
+        await self.config.guild(ctx.guild).panel_message.set(message)
+        await self.refresh_panel(ctx.guild)
+        await ctx.send("Panel message updated.")
+
+    @verifyset.command()
+    async def panelcolor(self, ctx: commands.Context, color: discord.Color):
+        """Set the verification panel color. Example: `#5865F2` or `blurple`."""
+        await self.config.guild(ctx.guild).panel_color.set(color.value)
+        await self.refresh_panel(ctx.guild)
+        await ctx.send(f"Panel color set to `#{color.value:06X}`.")
 
     @verifyset.command()
     async def showquestion(self, ctx: commands.Context):
@@ -706,11 +1116,27 @@ This link will expire in 30 minutes."""
         await ctx.send(f"Kicking on verification failure has been {status}.")
 
     @verifyset.command()
+    async def dms(self, ctx: commands.Context, use_dms: bool):
+        """Choose direct messages or the verification panel for this server."""
+        await self.config.guild(ctx.guild).use_dms.set(use_dms)
+        if use_dms:
+            await ctx.send(
+                "Verification will be sent in direct messages. "
+                "`verifyset verifyonjoin` controls whether that starts when a member joins."
+            )
+        else:
+            await ctx.send("Verification uses the panel. Post one with `verifyset panel` if you have not already.")
+
+    @verifyset.command()
     async def verifyonjoin(self, ctx: commands.Context, verify_on_join: bool):
-        """Enable or disable auto-start of verification on join."""
+        """Start direct-message verification when a member joins. Only applies when direct messages are enabled."""
         await self.config.guild(ctx.guild).verify_on_join.set(verify_on_join)
-        status = "enabled" if verify_on_join else "disabled"
-        await ctx.send(f"Verification on join has been {status}.")
+        if verify_on_join:
+            await ctx.send(
+                "When direct messages are enabled, verification will start in a DM when a member joins."
+            )
+        else:
+            await ctx.send("Members will not be contacted in direct messages when they join.")
 
     @verifyset.command()
     async def enabled(self, ctx: commands.Context, verification_enabled: bool):
@@ -803,6 +1229,7 @@ This link will expire in 30 minutes."""
         """Set the global verification question (fallback when no guild question is set)."""
         question_data = {"question": question_text, "answers": list(answers)}
         await self.config.question.set(question_data)
+        await self.refresh_panels_using_global_question()
         await ctx.send("Global question added. This will be used as fallback for guilds that don't have their own question set.")
 
     @verifyconfig.command("addanswers")
@@ -856,6 +1283,7 @@ This link will expire in 30 minutes."""
     async def clearglobalquestion(self, ctx: commands.Context):
         """Clear the global verification question."""
         await self.config.question.set({})
+        await self.refresh_panels_using_global_question()
         await ctx.send("Global question cleared. Guilds without their own questions will have no verification question set.")
 
     @verifyconfig.command("showquestion")
@@ -1042,15 +1470,22 @@ This link will expire in 30 minutes."""
         await ctx.send(f"✅ Verification web server port has been set to {port}. Please restart the bot for the change to take effect.")
 
     @verifyconfig.command()
-    async def settempseed(self, ctx: commands.Context, seed: int = 100000000):
+    async def settempseed(self, ctx: commands.Context, seed: int | bool = 100000000):
         """Set the numeric `temp_member_seed` global threshold.
 
-        Members with a Discord ID greater than this value will skip the question
-        and receive the verification link directly when they run `verify`.
+        Verified members whose stored member ID is greater than this value skip the
+        question and receive a verification link. Pass `false` to disable that behavior.
         Default value is 100000000.
         """
+        if seed is True:
+            await ctx.send("❌ Use a non-negative integer, or `false` to disable this behavior.")
+            return
+        if seed is False:
+            await self.config.temp_member_seed.set(False)
+            await ctx.send("✅ Temporary member ID behavior disabled.")
+            return
         if seed < 0:
-            await ctx.send("❌ Seed must be a non-negative integer.")
+            await ctx.send("❌ Seed must be a non-negative integer, or `false` to disable.")
             return
 
         await self.config.temp_member_seed.set(seed)

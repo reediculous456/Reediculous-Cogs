@@ -4,9 +4,10 @@
   ],
   "name": "Verifier",
   "install_msg": "Thank you for installing Verifier!",
-  "description": "Verify your users by asking them questions via DM",
+  "description": "Verify your users by asking them questions in a DM or from a panel.",
   "short": "Verification system",
   "tags": ["verify"],
+  "version": "2.0.0",
   "type": "COG",
   "end_user_data_statement": "This cog does not persistently store data or metadata about users.",
   "min_bot_version": "3.5.0"

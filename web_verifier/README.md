@@ -8,7 +8,8 @@ The Web Verifier cog for Redbot provides a JWT-based verification system that in
 
 ## Features
 
-- **Automatic Verification**: Sends verification questions to new members via DM upon joining
+- **Direct Messages**: The default. The bot sends the question, the verification link, and a completion note in a direct message. New members are contacted on join
+- **Optional Verification Panel**: `[p]verifyset dms false` uses an embed with a Verify button instead. The answer is entered in a private popup, and the verification link is shown only to that member
 - **Secure JWT Integration**: Generates secure JWT tokens for external verification workflows
 - **Built-in Web Server**: HTTP server to handle verification callbacks from external services (configurable port)
 - **Role Management**: Automatically assigns verified roles upon successful verification
@@ -36,12 +37,16 @@ The Web Verifier cog for Redbot provides a JWT-based verification system that in
 
 ### User Commands
 
-- `[p]verify`: Manually triggers the verification process if the user is not already verified.
+- `[p]verify`: Starts verification. Direct messages are on by default, so the bot sends the question in a DM. With direct messages off, this points at the panel. Members who are already verified have their role restored.
 - `[p]unverify`: Removes verification status and role from the user.
 
 ### Admin Commands (Guild-level)
 
 - `[p]verifyset`: Parent command for all verification settings
+- `[p]verifyset dms true/false`: Chooses direct messages (`true`, the default) or the verification panel (`false`)
+- `[p]verifyset panel [#channel]`: Posts the verification panel in the given channel, or the current channel. Replaces the previous panel
+- `[p]verifyset panelmessage <message>`: Sets the panel text and updates the posted panel
+- `[p]verifyset panelcolor <color>`: Sets the panel color (`#5865F2`, `0x5865F2`, or a name such as `blurple`) and updates the posted panel
 - `[p]verifyset verifiedrole @RoleName`: Sets the role to be granted upon verification
 - `[p]verifyset clearverifiedrole`: Clears the verified role setting for this guild
 - `[p]verifyset question "Question" answer1 answer2`: Sets a guild-specific verification question (overrides global question)
@@ -50,7 +55,7 @@ The Web Verifier cog for Redbot provides a JWT-based verification system that in
 - `[p]verifyset status`: Shows current verification configuration and warnings
 - `[p]verifyset showquestion`: Shows the currently active verification question with source indication (deleted after 60 seconds)
 - `[p]verifyset setkickonfail true/false`: Enables or disables kicking users on verification failure
-- `[p]verifyset verifyonjoin true/false`: Enables or disables automatic verification trigger when users join
+- `[p]verifyset verifyonjoin true/false`: When direct messages are enabled, starts verification in a DM when a member joins. This is on by default
 - `[p]verifyset enabled true/false`: Enables or disables the verification process
 - `[p]verifyset checkuser @User`: Checks global verification status of a specific user
 
@@ -69,7 +74,7 @@ The Web Verifier cog for Redbot provides a JWT-based verification system that in
 - `[p]verifyconfig checkuser @User`: Checks global verification status of a specific user (owner version with more details)
 - `[p]verifyconfig incorrectanswers [limit]`: View logged incorrect answers grouped by normalized form with statistics (default limit: 20)
 - `[p]verifyconfig clearincorrectanswers`: Clear all logged incorrect answers (requires confirmation)
-- `[p]verifyconfig settempseed <seed>`: Set the global numeric `temp_member_seed` threshold (default: `100000000`). Verified members with a member ID greater than this value will skip the verification question and receive the verification link directly when they run `[p]verify` again, allowing them to re-link their account without answering questions.
+- `[p]verifyconfig settempseed <seed>`: Set the global numeric `temp_member_seed` threshold (default: `100000000`). Verified members with a member ID greater than this value skip the question. With direct messages on, `[p]verify` sends the link in a DM. On the panel, the Verify button shows that link only to them. `[p]verifyconfig settempseed false` disables this behavior.
 
 ## Usage
 
@@ -172,25 +177,39 @@ Enable the verification process:
 [p]verifyset enabled true
 ```
 
-### Configure Verification on Join (Optional)
+### Direct Messages
 
-Control whether verification automatically starts when users join:
+Direct messages are the default. Joining the server or running `[p]verify` sends the question in a DM, then the verification link, and a short confirmation after the website calls back. `[p]verifyset verifyonjoin` is on by default and controls whether a join starts that DM. If a member has DMs closed, the bot posts setup instructions in the channel.
+
+To use the panel instead:
 
 ```text
-[p]verifyset verifyonjoin true
+[p]verifyset dms false
 ```
+
+Turn direct messages back on with `[p]verifyset dms true`.
+
+### Posting the Verification Panel
+
+The panel is used only after `[p]verifyset dms false`. Post it in a channel that unverified members can see:
+
+```text
+[p]verifyset panel #verify
+```
+
+The panel tells members to click Verify. The answer is entered in a private popup. Change the text with `[p]verifyset panelmessage` and the color with `[p]verifyset panelcolor`. Both update the posted panel. Run `[p]verifyset panel` again to move it; the previous panel message is deleted.
 
 ### Manual Verification
 
-Users can manually trigger the verification process:
+Members who need a reminder of where to verify can run:
 
 ```text
 [p]verify
 ```
 
-This command will only work if the user is not already verified and verification is enabled.
+With direct messages on, the bot sends the question in a DM. With direct messages off, unverified members are pointed at the panel. Members who are already verified have their role restored.
 
-Note: There is a global `temp_member_seed` (default `100000000`). If a user's Discord ID is numerically greater than this seed, the cog will skip asking the verification question and will instead generate a JWT and send the verification URL directly (DM preferred; posted in-channel if DMs are blocked). Use `[p]verifyconfig settempseed <seed>` to change this behavior.
+Note: There is a global `temp_member_seed` (default `100000000`). If a stored member ID is numerically greater than this seed, the member skips the question and receives a verification link. With direct messages on, `[p]verify` sends that link in a DM. On the panel, the Verify button shows it only to that member. Use `[p]verifyconfig settempseed <seed>` to change this threshold, or `[p]verifyconfig settempseed false` to disable it. The comparison uses the stored member ID, not the Discord user ID.
 
 ### User Self-Removal (Unverify)
 
@@ -210,7 +229,7 @@ Bot owners can manually verify a user globally and assign them a member ID:
 [p]verifyconfig addmember @Username 12345
 ```
 
-This will immediately grant the verified role across all servers where the bot is present, verification is enabled, and a verified role is configured. The user will receive a DM notification if possible.
+This will immediately grant the verified role across all servers where the bot is present, verification is enabled, and a verified role is configured.
 
 ### Checking Configuration Status
 
@@ -222,27 +241,18 @@ View current verification settings and any configuration warnings:
 
 ## Verification Flow
 
-1. **User joins server** or runs `[p]verify`
-2. **Bot sends DM with question**:
+By default, verification uses direct messages, and verification on join is enabled:
 
-   ```text
-   Welcome! Please answer the following question correctly to gain access to the server. You have 90 seconds to answer.
+1. **User joins the server** or runs `[p]verify`
+2. **Bot sends a DM with the question.** The member has 90 seconds to answer
+3. **A correct answer is followed by the verification link** in that DM. The link expires in 30 minutes
+4. **External service processes verification** and sends the enhanced JWT back to the bot
+5. **Bot validates the token, stores the member ID globally, and grants the role across all applicable servers**
+6. **Bot sends a short confirmation** in a direct message
 
-   **What is your member ID?**
-   ```
+Set `[p]verifyset dms false` and post a panel with `[p]verifyset panel` to use the embed instead. The member clicks Verify, answers in a private popup that shows the question, and receives the verification link in a message only they can see. Joining does not start a DM while direct messages are off. `[p]verifyset verifyonjoin` only applies when direct messages are enabled.
 
-3. **User provides correct answer**
-4. **Bot generates JWT token and sends verification URL**:
-
-   ```text
-   Correct! Now visit this link to complete verification:
-   https://your-verification-site.com/verify?jwt=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9...
-
-   This link will expire in 30 minutes.
-   ```
-
-5. **External service processes verification** and sends enhanced JWT back to bot
-6. **Bot validates token, stores member ID globally, and grants role across all applicable servers**
+An incorrect answer is logged. If kick on fail is enabled, the member is removed from the server. Members who are already verified still receive the `member_verified` event when they join.
 
 ## Example Configuration
 
@@ -290,6 +300,13 @@ View current verification settings and any configuration warnings:
 
 7. **Optional Configuration**:
 
+   **Use the panel instead of direct messages**:
+
+   ```text
+   [p]verifyset dms false
+   [p]verifyset panel #verify
+   ```
+
    **Enable Kick on Fail**:
 
    ```text
@@ -300,12 +317,6 @@ View current verification settings and any configuration warnings:
 
    ```text
    [p]verifyconfig setport 8080
-   ```
-
-   **Configure Verification on Join**:
-
-   ```text
-   [p]verifyset verifyonjoin true
    ```
 
 ## Incorrect Answer Logging
@@ -392,7 +403,7 @@ This command requires confirmation and will permanently delete all logged incorr
 
 ## Important Notes
 
-- **Permissions**: Ensure the bot has necessary permissions to send DMs, manage roles, and kick members (if using kick on fail)
+- **Permissions**: Ensure the bot can manage roles and kick members (if using kick on fail). Direct messages need members to allow DMs from the server. The panel, used only when direct messages are off, also needs Embed Links and Send Messages in a channel unverified members can see.
 - **Web Server**: Starts automatically when the cog loads and stops when unloaded
 - **Security Requirements**: JWT secrets must be at least 32 characters long for security
 - **Token Expiration**: Verification URLs expire after 30 minutes for security
@@ -409,6 +420,7 @@ This command requires confirmation and will permanently delete all logged incorr
 - **"No question set"**: Set either a global or guild-specific question
 - **"Guild not found"**: Ensure the bot is in the originating server
 - **"Member not found"**: User may have left the server after starting verification
-- **DM Issues**: Users must enable DMs from server members
+- **DM issues**: Direct messages are the default. Members must allow direct messages from server members. The bot posts setup instructions in the channel when a DM is blocked
+- **Panel missing**: After `[p]verifyset dms false`, post one with `[p]verifyset panel` in a channel unverified members can see. The bot needs Send Messages and Embed Links there
 - **Port conflicts**: Use `[p]verifyconfig setport` to change the web server port
 - **Configuration warnings**: Check `[p]verifyset status` for detailed setup guidance
